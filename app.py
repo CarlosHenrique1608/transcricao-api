@@ -1,20 +1,22 @@
 from flask import Flask, request, jsonify
-import yt_dlp
-import os
 import uuid
-from faster_whisper import WhisperModel
+import os
+import threading
+import subprocess
+
+BASE_DIR = "/tmp/jobs"
+os.makedirs(BASE_DIR, exist_ok=True)
 
 app = Flask(__name__)
 
-# carregar whisper uma vez
-# Para Free Render
-model = WhisperModel("base", device="cpu", compute_type="int8")
+# Função que roda em background
+def processar_job(job_id, m3u8_url):
+    pasta = os.path.join(BASE_DIR, job_id)
+    os.makedirs(pasta, exist_ok=True)
 
-BASE_DIR = "/tmp/videos"
-os.makedirs(BASE_DIR, exist_ok=True)
+    audio_path = os.path.join(pasta, "audio.mp3")
 
-def baixar_audio(m3u8_url, pasta):
-
+    # Baixar áudio usando yt-dlp
     ydl_opts = {
         'http_headers': {
             'Referer': 'https://player.pandavideo.com.br/',
@@ -25,51 +27,49 @@ def baixar_audio(m3u8_url, pasta):
         'postprocessors': [{
             'key': 'FFmpegExtractAudio',
             'preferredcodec': 'mp3',
-            'preferredquality': '192',
+            'preferredquality': '64',  # menor qualidade para economizar RAM
         }],
+        'quiet': True,
     }
 
+    import yt_dlp
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
         ydl.download([m3u8_url])
 
-    return os.path.join(pasta, "audio.mp3")
+    # Transcrição com Whisper Tiny para economizar RAM
+    from faster_whisper import WhisperModel
+    model = WhisperModel("tiny", device="cpu", compute_type="int8")
+    segments, info = model.transcribe(audio_path, language="pt", vad_filter=True)
 
+    texto = " ".join([seg.text for seg in segments])
 
-def transcrever(audio):
-
-    segments, info = model.transcribe(audio, language="pt", vad_filter=True)
-
-    texto = ""
-
-    for seg in segments:
-        texto += seg.text + " "
-
-    return texto
-
-
-@app.route("/transcrever", methods=["POST"])
-def api_transcrever():
-
-    data = request.json
-    m3u8 = data["m3u8"]
-
-    video_id = str(uuid.uuid4())
-    pasta = os.path.join(BASE_DIR, video_id)
-
-    os.makedirs(pasta)
-
-    audio = baixar_audio(m3u8, pasta)
-
-    texto = transcrever(audio)
-
-    with open(os.path.join(pasta, "transcricao.txt"), "w") as f:
+    with open(os.path.join(pasta, "transcricao.txt"), "w", encoding="utf-8") as f:
         f.write(texto)
 
-    return jsonify({
-        "video_id": video_id,
-        "transcricao": texto
-    })
+# Rota para criar o job
+@app.route("/transcrever", methods=["POST"])
+def criar_job():
+    data = request.json
+    m3u8_url = data.get("m3u8")
+    if not m3u8_url:
+        return jsonify({"error": "Informe o campo 'm3u8'"}), 400
 
+    job_id = str(uuid.uuid4())
+    threading.Thread(target=processar_job, args=(job_id, m3u8_url), daemon=True).start()
+
+    return jsonify({"job_id": job_id, "status": "processing"})
+
+# Rota para consultar resultado
+@app.route("/resultado/<job_id>", methods=["GET"])
+def consultar_job(job_id):
+    pasta = os.path.join(BASE_DIR, job_id)
+    arquivo = os.path.join(pasta, "transcricao.txt")
+    if os.path.exists(arquivo):
+        with open(arquivo, "r", encoding="utf-8") as f:
+            texto = f.read()
+        return jsonify({"job_id": job_id, "status": "done", "transcricao": texto})
+    else:
+        return jsonify({"job_id": job_id, "status": "processing"}), 202
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=5000)
