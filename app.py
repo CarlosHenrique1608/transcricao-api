@@ -7,9 +7,10 @@ from faster_whisper import WhisperModel
 app = Flask(__name__)
 
 # carregar whisper uma vez
-model = WhisperModel("medium", device="cuda", compute_type="float16")
+# Para Free Render
+model = WhisperModel("base", device="cpu", compute_type="int8")
 
-BASE_DIR = "/content/videos"
+BASE_DIR = "/tmp/videos"
 os.makedirs(BASE_DIR, exist_ok=True)
 
 def baixar_audio(m3u8_url, pasta):
