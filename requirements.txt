@@ -1,0 +1,5 @@
+flask
+gunicorn
+yt-dlp
+faster-whisper
+google-generativeai
